@@ -1,5 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from datetime import datetime, timezone
 
 from app.core.config import get_settings
 
@@ -21,3 +22,6 @@ def get_db():
         yield db
     finally:
         db.close()
+
+def utc_now():
+    return datetime.now(timezone.utc)
