@@ -11,6 +11,7 @@ from app.core.metrics import metrics
 from app.core.redis_client import RedisService, get_redis_service
 from app.modules.auth.router import router as auth_router
 from app.modules.markets.router import router as markets_router
+from app.modules.realtime.router import router as realtime_router
 
 
 def create_app() -> FastAPI:
@@ -52,6 +53,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(markets_router)
+    app.include_router(realtime_router)
 
     return app
 
