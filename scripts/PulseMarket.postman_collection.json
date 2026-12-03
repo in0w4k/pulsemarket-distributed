@@ -1,0 +1,413 @@
+{
+  "info": {
+    "name": "PulseMarket Distributed API",
+    "_postman_id": "8e8a4e3d-7a21-4d4a-9b34-1234567890ab",
+    "description": "End-to-end Postman v2.1 collection for PulseMarket (Auth, Markets, Realtime Odds/History/Leaderboard/SSE, Health/Metrics, and placeholder requests for pending teammate Wallet, Trading, and Settlement modules). Configure environment variables userPassword and adminPassword before running.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "userEmail", "value": "postman_user@example.com" },
+    { "key": "userUsername", "value": "postman_user" },
+    { "key": "userPassword", "value": "" },
+    { "key": "adminEmail", "value": "admin@pulsemarket.dev" },
+    { "key": "adminPassword", "value": "" },
+    { "key": "accessToken", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "marketId", "value": "" },
+    { "key": "idempotencyKey", "value": "" },
+    { "key": "futureClosesAt", "value": "2027-12-31T23:59:59Z" }
+  ],
+  "item": [
+    {
+      "name": "1. Health & Metrics",
+      "item": [
+        {
+          "name": "GET Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Database and Redis status present', () => {",
+                  "  pm.expect(body.database).to.eql('connected');",
+                  "  pm.expect(body.redis).to.be.oneOf(['connected', 'degraded']);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "GET Prometheus Metrics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Contains HTTP counter', () => pm.expect(pm.response.text()).to.include('pulsemarket_http_requests_total'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/metrics"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Auth",
+      "item": [
+        {
+          "name": "Register User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201 or 409', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+                  "if (pm.response.code === 201) {",
+                  "  pm.collectionVariables.set('accessToken', pm.response.json().access_token);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"username\": \"{{userUsername}}\",\n  \"password\": \"{{userPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/register"
+          }
+        },
+        {
+          "name": "Login User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('accessToken', pm.response.json().access_token);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Login Admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('adminToken', pm.response.json().access_token);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Get Current User",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/auth/me"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Wallet [Pending Teammate Module]",
+      "description": "Depends on teammate wallet module (not yet merged to main).",
+      "item": [
+        {
+          "name": "Virtual Deposit [Pending Wallet Module]",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount_cents\": 50000\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/wallet/deposit",
+            "description": "Pending teammate wallet module integration."
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Markets",
+      "item": [
+        {
+          "name": "Create Market",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('marketId', pm.response.json().id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman E2E Market\",\n  \"description\": \"End-to-end verification market\",\n  \"category\": \"tech\",\n  \"closes_at\": \"{{futureClosesAt}}\",\n  \"initial_liquidity\": \"5000\",\n  \"fee_bps\": 100,\n  \"status\": \"open\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/markets"
+          }
+        },
+        {
+          "name": "List Markets",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items || [];",
+                  "if (!pm.collectionVariables.get('marketId') && items.length > 0) {",
+                  "  pm.collectionVariables.set('marketId', items[0].id);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/markets"
+          }
+        },
+        {
+          "name": "Get Market Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Realtime (Odds, History, Leaderboard, SSE)",
+      "item": [
+        {
+          "name": "Get Market Odds (Miss -> Hit)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has cache_status', () => pm.expect(pm.response.json().cache_status).to.be.oneOf(['hit', 'miss', 'fallback']));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/odds"
+          }
+        },
+        {
+          "name": "Get Market History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/history"
+          }
+        },
+        {
+          "name": "Get Leaderboard",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/leaderboard?limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "leaderboard"],
+              "query": [{ "key": "limit", "value": "10" }]
+            }
+          }
+        },
+        {
+          "name": "Stream Market Odds (SSE max_events=1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Contains SSE event', () => pm.expect(pm.response.text()).to.include('event: odds'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/markets/{{marketId}}/stream?max_events=1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "markets", "{{marketId}}", "stream"],
+              "query": [{ "key": "max_events", "value": "1" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Trading & Idempotency [Pending Teammate Module]",
+      "description": "Depends on teammate trading/AMM module (not yet merged to main).",
+      "item": [
+        {
+          "name": "Buy YES Shares (Initial Idempotent Request)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (!pm.collectionVariables.get('idempotencyKey')) {",
+                  "  pm.collectionVariables.set('idempotencyKey', pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"side\": \"BUY\",\n  \"outcome\": \"YES\",\n  \"amount_cents\": 1000\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/trades",
+            "description": "Pending teammate trading module integration."
+          }
+        },
+        {
+          "name": "Buy YES Shares (Idempotency Replay)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"side\": \"BUY\",\n  \"outcome\": \"YES\",\n  \"amount_cents\": 1000\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/trades",
+            "description": "Pending teammate trading module integration."
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Resolve, Settlement & Reconcile [Pending Teammate Module]",
+      "description": "Depends on teammate resolution/settlement/reconcile module (not yet merged to main).",
+      "item": [
+        {
+          "name": "Resolve Market [Pending Settlement Module]",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"outcome\": \"YES\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/resolve",
+            "description": "Pending teammate settlement module integration."
+          }
+        },
+        {
+          "name": "Reconcile Balances [Pending Settlement Module]",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('Discrepancy is zero', () => pm.expect(body.discrepancy_cents ?? body.discrepancy).to.eql(0));",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/reconcile",
+            "description": "Pending teammate reconciliation module integration."
+          }
+        }
+      ]
+    }
+  ]
+}
