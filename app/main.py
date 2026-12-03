@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.modules.auth.router import router as auth_router
 
 def create_app() -> FastAPI:
     settings = get_settings()
@@ -23,6 +24,8 @@ def create_app() -> FastAPI:
             "instance_id": settings.INSTANCE_ID,
             "database": "connected",
         }
+
+    app.include_router(auth_router)
 
     return app
 
