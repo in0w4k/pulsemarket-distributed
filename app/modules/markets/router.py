@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import ensure_utc, get_db, utc_now
 from app.core.models import Market, User
+from app.core.redis_client import RedisService, get_redis_service
 from app.core.security import get_current_user, require_moderator_or_admin
 from app.modules.markets.schemas import (
     MarketCreateRequest,
@@ -13,6 +14,7 @@ from app.modules.markets.schemas import (
     MarketResponse,
     MarketStatusUpdateRequest,
 )
+from app.modules.trading.amm import yes_probability as calc_yes_probability
 
 router = APIRouter(prefix="/api/v1/markets", tags=["Markets"])
 
@@ -28,10 +30,7 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
 
 
 def to_market_response(market: Market) -> MarketResponse:
-    total_reserve = market.yes_reserve + market.no_reserve
-    yes_probability = (market.no_reserve / total_reserve).quantize(
-        DECIMAL_QUANT, rounding=ROUND_DOWN
-    )
+    yes_probability = calc_yes_probability(market.yes_reserve, market.no_reserve)
     no_probability = Decimal("1.000000") - yes_probability
     return MarketResponse(
         id=market.id,
@@ -142,6 +141,7 @@ def update_market_status(
     payload: MarketStatusUpdateRequest,
     _: User = Depends(require_moderator_or_admin),
     db: Session = Depends(get_db),
+    redis_svc: RedisService = Depends(get_redis_service),
 ):
     market = db.scalar(
         select(Market).where(Market.id == market_id).with_for_update()
@@ -169,4 +169,13 @@ def update_market_status(
     market.version += 1
     db.commit()
     db.refresh(market)
+    redis_svc.delete(f"market:odds:{market_id}")
+    redis_svc.publish_market_event(
+        market_id,
+        {
+            "market_id": market_id,
+            "status": market.status,
+            "version": market.version,
+        },
+    )
     return to_market_response(market)

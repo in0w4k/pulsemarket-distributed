@@ -305,3 +305,42 @@ def test_seed_idempotent_and_demo_login(client, db_session):
     )
     assert admin_login.status_code == 200
     assert admin_login.json()["user"]["role"] == "admin"
+
+
+def test_market_status_update_invalidates_redis_cache(client, db_session, redis_service):
+    _, admin_headers = create_user_with_token(
+        db_session, "cache_admin@example.com", "cache_admin", role="admin"
+    )
+    future_dt = (utc_now() + timedelta(days=5)).isoformat()
+    created = client.post(
+        "/api/v1/markets",
+        headers=admin_headers,
+        json={
+            "title": "Cache invalidation market test",
+            "category": "tech",
+            "closes_at": future_dt,
+            "status": "open",
+        },
+    )
+    assert created.status_code == 201
+    market_id = created.json()["id"]
+
+    odds_miss = client.get(f"/api/v1/markets/{market_id}/odds")
+    assert odds_miss.status_code == 200
+    assert odds_miss.json()["cache_status"] == "miss"
+
+    odds_hit = client.get(f"/api/v1/markets/{market_id}/odds")
+    assert odds_hit.status_code == 200
+    assert odds_hit.json()["cache_status"] == "hit"
+
+    updated = client.patch(
+        f"/api/v1/markets/{market_id}/status",
+        headers=admin_headers,
+        json={"status": "closed", "expected_version": 1},
+    )
+    assert updated.status_code == 200
+    assert redis_service.get_json(f"market:odds:{market_id}") is None
+
+    odds_after = client.get(f"/api/v1/markets/{market_id}/odds")
+    assert odds_after.status_code == 200
+    assert odds_after.json()["cache_status"] == "miss"
