@@ -50,10 +50,10 @@ def discover_missing_contracts(base_url: str) -> list[str]:
         missing.append("POST /api/v1/wallet/deposit")
     if not any("trades" in p for p in paths):
         missing.append("POST /api/v1/markets/{market_id}/trades")
-    if not any("resolve" in p for p in paths):
-        missing.append("POST /api/v1/markets/{market_id}/resolve")
-    if not any("reconcile" in p for p in paths):
-        missing.append("GET /api/v1/admin/reconcile")
+    if "/api/v1/admin/markets/{market_id}/resolve" not in paths:
+        missing.append("POST /api/v1/admin/markets/{market_id}/resolve")
+    if "/api/v1/admin/markets/{market_id}/reconcile" not in paths:
+        missing.append("GET /api/v1/admin/markets/{market_id}/reconcile")
     return missing
 
 
@@ -125,7 +125,10 @@ def run_full_trading_benchmark(
         for acc in accounts:
             dep = client.post(
                 "/api/v1/wallet/deposit",
-                headers={"Authorization": f"Bearer {acc['token']}"},
+                headers={
+                    "Authorization": f"Bearer {acc['token']}",
+                    "Idempotency-Key": f"dep-{uuid.uuid4().hex}",
+                },
                 json={"amount_cents": 100_000},
             )
             dep.raise_for_status()
@@ -184,24 +187,29 @@ def run_full_trading_benchmark(
 
     # 3. Resolve, wait for settlement, reconcile
     resolve_resp = httpx.post(
-        f"{base_url}/api/v1/markets/{market_id}/resolve",
-        headers={"Authorization": f"Bearer {admin_token}"},
+        f"{base_url}/api/v1/admin/markets/{market_id}/resolve",
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Idempotency-Key": f"resolve-{market_id}",
+        },
         json={"outcome": "YES"},
         timeout=10.0,
     )
     resolve_resp.raise_for_status()
 
     discrepancy = None
+    unsettled = None
     for _ in range(20):
         rec = httpx.get(
-            f"{base_url}/api/v1/admin/reconcile",
+            f"{base_url}/api/v1/admin/markets/{market_id}/reconcile",
             headers={"Authorization": f"Bearer {admin_token}"},
             timeout=10.0,
         )
         if rec.status_code == 200:
             body = rec.json()
-            discrepancy = body.get("discrepancy_cents", body.get("discrepancy"))
-            if discrepancy == 0:
+            discrepancy = body.get("wallet_discrepancy_cents")
+            unsettled = body.get("unsettled_jobs", 0)
+            if discrepancy == 0 and unsettled == 0:
                 break
         time.sleep(0.5)
 
@@ -217,7 +225,7 @@ def run_full_trading_benchmark(
     print(f"Instance distribution: {dict(instances)}")
     print(f"Reconcile discrepancy: {discrepancy}")
 
-    if errors > 0 or discrepancy != 0:
+    if errors > 0 or discrepancy != 0 or unsettled != 0:
         return 1
     return 0
 

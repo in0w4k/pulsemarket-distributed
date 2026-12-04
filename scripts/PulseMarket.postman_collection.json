@@ -165,7 +165,8 @@
             "method": "POST",
             "header": [
               { "key": "Authorization", "value": "Bearer {{accessToken}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
             ],
             "body": {
               "mode": "raw",
@@ -374,13 +375,14 @@
             "method": "POST",
             "header": [
               { "key": "Authorization", "value": "Bearer {{adminToken}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"outcome\": \"YES\"\n}"
             },
-            "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/resolve",
+            "url": "{{baseUrl}}/api/v1/admin/markets/{{marketId}}/resolve",
             "description": "Pending teammate settlement module integration."
           }
         },
@@ -393,7 +395,7 @@
                 "exec": [
                   "if (pm.response.code === 200) {",
                   "  const body = pm.response.json();",
-                  "  pm.test('Discrepancy is zero', () => pm.expect(body.discrepancy_cents ?? body.discrepancy).to.eql(0));",
+                  "  pm.test('Discrepancy is zero', () => pm.expect(body.wallet_discrepancy_cents).to.eql(0));",
                   "}"
                 ],
                 "type": "text/javascript"
@@ -403,7 +405,7 @@
           "request": {
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
-            "url": "{{baseUrl}}/api/v1/admin/reconcile",
+            "url": "{{baseUrl}}/api/v1/admin/markets/{{marketId}}/reconcile",
             "description": "Pending teammate reconciliation module integration."
           }
         }
