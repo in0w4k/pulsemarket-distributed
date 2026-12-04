@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 1440
     INSTANCE_ID: str = "api-1"
+    WORKER_ID: str = "worker-1"
+    WORKER_POLL_INTERVAL: float = 1.0
+    WORKER_LEASE_SECONDS: int = 30
 
 
 @lru_cache

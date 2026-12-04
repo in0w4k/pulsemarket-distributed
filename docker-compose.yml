@@ -79,5 +79,35 @@ services:
       api-2:
         condition: service_healthy
 
+  worker-1:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://pulsemarket:pulsemarket@postgres:5432/pulsemarket
+      REDIS_URL: redis://redis:6379/0
+      WORKER_ID: worker-1
+      WORKER_POLL_INTERVAL: "1.0"
+      WORKER_LEASE_SECONDS: "30"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker-2:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://pulsemarket:pulsemarket@postgres:5432/pulsemarket
+      REDIS_URL: redis://redis:6379/0
+      WORKER_ID: worker-2
+      WORKER_POLL_INTERVAL: "1.0"
+      WORKER_LEASE_SECONDS: "30"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
 volumes:
   postgres_data:
