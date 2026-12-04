@@ -3,7 +3,14 @@ import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.database import Base, build_engine, get_db
+from app.core.metrics import metrics
 from app.core.models import LedgerEntry, User
+from app.core.redis_client import (
+    InMemoryRedis,
+    RedisService,
+    get_redis_service,
+    set_redis_service,
+)
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
 
@@ -14,6 +21,10 @@ def test_env(tmp_path):
     Base.metadata.create_all(bind=engine)
     TestSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
+    metrics.reset()
+    redis_service = RedisService(client=InMemoryRedis())
+    set_redis_service(redis_service)
+
     app = create_app()
 
     def override_get_db():
@@ -23,12 +34,23 @@ def test_env(tmp_path):
         finally:
             db.close()
 
+    def override_get_redis_service():
+        return redis_service
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis_service] = override_get_redis_service
 
     yield app, TestSession
 
     app.dependency_overrides.clear()
+    set_redis_service(None)
+    metrics.reset()
     engine.dispose()
+
+
+@pytest.fixture()
+def redis_service(test_env):
+    return get_redis_service()
 
 
 @pytest.fixture()

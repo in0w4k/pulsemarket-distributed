@@ -15,6 +15,14 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   migrate:
     build: .
     command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
@@ -27,19 +35,49 @@ services:
 
   api-1:
     build: .
-    ports:
-      - "8000:8000"
     environment:
       DATABASE_URL: postgresql+psycopg://pulsemarket:pulsemarket@postgres:5432/pulsemarket
+      REDIS_URL: redis://redis:6379/0
       INSTANCE_ID: api-1
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  api-2:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://pulsemarket:pulsemarket@postgres:5432/pulsemarket
+      REDIS_URL: redis://redis:6379/0
+      INSTANCE_ID: api-2
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api-1:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
 
 volumes:
   postgres_data:
