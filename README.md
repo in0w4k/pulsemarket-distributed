@@ -317,14 +317,14 @@ Also included: Postman v2.1 collection at [`scripts/PulseMarket.postman_collecti
 ```powershell
 .\.venv\Scripts\pytest.exe -v --cov=app --cov-report=term-missing
 ```
-**Observed Result:** **`36 passed`** in `11.90s`, **`89%` total coverage** across `1,502` statements (with `app/core/models.py`, `app/main.py`, `app/core/metrics.py`, `app/modules/*/schemas.py` at `100%`, `app/modules/realtime/router.py` at `95%`, `app/modules/markets/router.py` at `92%`, `app/modules/auth/router.py` at `92%`, `app/core/security.py` at `92%`, `app/core/redis_client.py` at `91%`).
+**Observed Result:** **`41 passed`** in `13.98s`, **`92%` total coverage** across `1,515` statements (with `app/core/models.py`, `app/main.py`, `app/core/metrics.py`, `app/modules/*/schemas.py` at `100%`, `app/worker.py` at `97%`, `app/core/idempotency.py` at `96%`, `app/modules/realtime/router.py` at `95%`, `app/modules/markets/router.py` at `92%`, `app/modules/settlement/service.py` at `92%`, `app/modules/auth/router.py` at `92%`, `app/core/security.py` at `92%`, and `app/core/redis_client.py` at `91%`).
 
 Test suite coverage includes:
 - `tests/test_amm_unit.py`: CPMM buy/sell math, $k$ invariant preservation, input rejection, idempotency replay/mismatch (`409`).
 - `tests/test_auth_markets.py`: registration/login/RBAC, market filtering/search, optimistic locking (`409`), state-machine transitions, seed idempotency, Redis cache invalidation on status update, active-position cancel guard (`409`), optional market-create idempotency.
-- `tests/test_trading_concurrency.py`: slippage protection (`409`), idempotent trade replay, 12-thread barrier concurrency test verifying zero negative balances and `SUM(ledger_entries.delta_cents) == 0`.
-- `tests/test_wallet.py` & `tests/test_wallet_settlement.py`: idempotent deposits, ledger ordering/isolation, `YES`/`NO`/`VOID` settlement batch execution, worker lease expiry (`locked_until`) crash recovery, and `/reconcile` verification.
-- `tests/test_realtime_system.py`, `tests/test_redis_client.py`, `tests/test_metrics.py`, `tests/test_health.py`: Redis miss/hit/fallback, `ZSET` leaderboard hydration, SSE `max_events` & Pub/Sub subscription cleanup, thread-safe Prometheus `/metrics`.
+- `tests/test_trading_concurrency.py`: slippage protection (`409`), idempotent trade replay, post-lock idempotency replay on exhausted balance, batch-loaded trades/positions (`IN (...)`), and 12-thread barrier concurrency test verifying zero negative balances and `SUM(ledger_entries.delta_cents) == 0`.
+- `tests/test_wallet.py`, `tests/test_wallet_settlement.py` & `tests/test_worker.py`: idempotent deposits, ledger ordering/isolation, `YES`/`NO`/`VOID` settlement batch execution, worker lease expiry (`locked_until`) crash recovery, 3-attempt retry limit (`pending` -> `failed`), background worker loop shutdown, and `/reconcile` verification.
+- `tests/test_realtime_system.py`, `tests/test_redis_client.py`, `tests/test_metrics.py`, `tests/test_health.py`: Redis miss/hit/fallback, `ZSET` leaderboard hydration (including partial-ZSET regression test), SSE `max_events` & Pub/Sub subscription cleanup, thread-safe Prometheus `/metrics`.
 
 ### Live Stress Benchmark (`scripts/stress_test.py` via Nginx `:8080` → `api-1`/`api-2` + PostgreSQL 16 + Workers)
 Command executed against the live 8-container Docker Compose stack:
