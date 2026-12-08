@@ -62,6 +62,11 @@ def execute_trade(
             if locked_user is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+            cached = lookup_idempotency_record(db, user_id, endpoint, idempotency_key, req_hash)
+            if cached is not None:
+                db.rollback()
+                return TradeResponse.model_validate(cached[1])
+
             market = db.scalar(
                 select(Market)
                 .where(Market.id == market_id)
