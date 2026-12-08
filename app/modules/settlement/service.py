@@ -148,7 +148,7 @@ def process_settlement_batch(
                 .execution_options(populate_existing=True)
             )
             if failed_job is not None:
-                failed_job.status = "failed"
+                failed_job.status = "pending" if failed_job.attempts < 3 else "failed"
                 failed_job.locked_until = None
                 failed_job.last_error = str(exc)[:250]
                 db.commit()

@@ -121,9 +121,19 @@ def list_market_trades(
         .limit(limit)
     ).all()
 
+    user_ids = {t.user_id for t in rows}
+    users_by_id = (
+        {
+            u.id: u
+            for u in db.scalars(select(User).where(User.id.in_(user_ids))).all()
+        }
+        if user_ids
+        else {}
+    )
+
     items = []
     for t in rows:
-        trader = db.get(User, t.user_id)
+        trader = users_by_id.get(t.user_id)
         items.append(
             TradeResponse(
                 id=t.id,
@@ -154,9 +164,19 @@ def list_my_positions(
         .order_by(Position.updated_at.desc())
     ).all()
 
+    market_ids = {pos.market_id for pos in positions}
+    markets_by_id = (
+        {
+            m.id: m
+            for m in db.scalars(select(Market).where(Market.id.in_(market_ids))).all()
+        }
+        if market_ids
+        else {}
+    )
+
     results = []
     for pos in positions:
-        market = db.get(Market, pos.market_id)
+        market = markets_by_id.get(pos.market_id)
         if market is None:
             continue
         yes_p = yes_probability(market.yes_reserve, market.no_reserve)

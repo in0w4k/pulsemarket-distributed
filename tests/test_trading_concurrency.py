@@ -6,7 +6,8 @@ import threading
 from sqlalchemy import func, select
 
 from app.core.database import utc_now
-from app.core.models import LedgerEntry, Market, User
+from app.core.models import LedgerEntry, Market, Trade, User
+import app.modules.trading.service as trading_service
 from tests.conftest import create_user_with_token
 
 
@@ -132,3 +133,106 @@ def test_concurrent_buys_prevent_negative_balance(client, db_session):
         )
     )
     assert ledger_sum == 0
+
+
+def test_post_lock_idempotency_replays_when_balance_exhausted(
+    client, db_session, monkeypatch
+):
+    user, headers = create_user_with_token(
+        db_session, "postlock@pulsemarket.dev", "postlock", balance_cents=10_000
+    )
+    market = _create_open_market(db_session, user.id)
+
+    payload = {"side": "BUY", "outcome": "YES", "amount_cents": 10_000}
+    first = client.post(
+        f"/api/v1/markets/{market.id}/trades",
+        headers={**headers, "Idempotency-Key": "exact-balance-key"},
+        json=payload,
+    )
+    assert first.status_code == 201
+    assert first.json()["wallet_balance_cents"] == 0
+
+    real_lookup = trading_service.lookup_idempotency_record
+    calls = 0
+
+    def bypass_prelock_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return None
+        return real_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(trading_service, "lookup_idempotency_record", bypass_prelock_once)
+
+    replay = client.post(
+        f"/api/v1/markets/{market.id}/trades",
+        headers={**headers, "Idempotency-Key": "exact-balance-key"},
+        json=payload,
+    )
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
+    assert calls == 2
+
+    db_session.expire_all()
+    refreshed = db_session.get(User, user.id)
+    assert refreshed is not None and refreshed.balance_cents == 0
+    trade_count = db_session.scalar(
+        select(func.count()).select_from(Trade).where(Trade.market_id == market.id)
+    )
+    assert trade_count == 1
+
+
+def test_list_trades_and_positions_batch_loading(client, db_session):
+    u1, headers1 = create_user_with_token(
+        db_session, "batch1@pulsemarket.dev", "batch1", balance_cents=50_000
+    )
+    u2, headers2 = create_user_with_token(
+        db_session, "batch2@pulsemarket.dev", "batch2", balance_cents=30_000
+    )
+    m1 = _create_open_market(db_session, u1.id)
+    m2 = _create_open_market(db_session, u1.id)
+
+    empty_trades = client.get(f"/api/v1/markets/{m1.id}/trades")
+    assert empty_trades.status_code == 200
+    assert empty_trades.json() == {"items": [], "total": 0}
+
+    empty_positions = client.get("/api/v1/users/me/positions", headers=headers1)
+    assert empty_positions.status_code == 200
+    assert empty_positions.json() == []
+
+    t1 = client.post(
+        f"/api/v1/markets/{m1.id}/trades",
+        headers={**headers1, "Idempotency-Key": "batch-t1"},
+        json={"side": "BUY", "outcome": "YES", "amount_cents": 5_000},
+    )
+    assert t1.status_code == 201
+    t2 = client.post(
+        f"/api/v1/markets/{m1.id}/trades",
+        headers={**headers2, "Idempotency-Key": "batch-t2"},
+        json={"side": "BUY", "outcome": "NO", "amount_cents": 4_000},
+    )
+    assert t2.status_code == 201
+    t3 = client.post(
+        f"/api/v1/markets/{m2.id}/trades",
+        headers={**headers1, "Idempotency-Key": "batch-t3"},
+        json={"side": "BUY", "outcome": "YES", "amount_cents": 2_000},
+    )
+    assert t3.status_code == 201
+
+    trades_resp = client.get(f"/api/v1/markets/{m1.id}/trades")
+    assert trades_resp.status_code == 200
+    trades_data = trades_resp.json()
+    assert trades_data["total"] == 2
+    by_user = {item["user_id"]: item for item in trades_data["items"]}
+    assert by_user[u1.id]["wallet_balance_cents"] == 43_000
+    assert by_user[u2.id]["wallet_balance_cents"] == 26_000
+
+    pos_resp = client.get("/api/v1/users/me/positions", headers=headers1)
+    assert pos_resp.status_code == 200
+    positions = pos_resp.json()
+    assert len(positions) == 2
+    pos_by_market = {item["market_id"]: item for item in positions}
+    assert pos_by_market[m1.id]["market_title"] == m1.title
+    assert pos_by_market[m2.id]["market_title"] == m2.title
+    assert Decimal(pos_by_market[m1.id]["current_probability"]) > Decimal("0")
+    assert Decimal(pos_by_market[m2.id]["current_probability"]) > Decimal("0.500000")

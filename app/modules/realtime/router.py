@@ -33,6 +33,8 @@ router = APIRouter(prefix="/api/v1", tags=["Realtime"])
 
 DECIMAL_QUANT = Decimal("0.000001")
 ODDS_CACHE_TTL_SECONDS = 30
+LEADERBOARD_HYDRATED_KEY = "leaderboard:hydrated"
+LEADERBOARD_HYDRATION_TTL_SECONDS = 300
 _STREAM_END = object()
 
 
@@ -183,18 +185,21 @@ def get_leaderboard(
 ):
     redis_available = redis_service.ping()
     if redis_available:
-        cached = redis_service.get_leaderboard(limit=limit)
-        if cached:
-            items = [
-                LeaderboardItemResponse(
-                    rank=idx,
-                    user_id=entry["user_id"],
-                    username=entry["username"],
-                    balance_cents=entry["balance_cents"],
-                )
-                for idx, entry in enumerate(cached, start=1)
-            ]
-            return LeaderboardResponse(items=items, source="redis_zset")
+        # Only serve from Redis ZSET once a full DB hydration has populated it.
+        hydrated = redis_service.get_json(LEADERBOARD_HYDRATED_KEY)
+        if hydrated is not None:
+            cached = redis_service.get_leaderboard(limit=limit)
+            if cached:
+                items = [
+                    LeaderboardItemResponse(
+                        rank=idx,
+                        user_id=entry["user_id"],
+                        username=entry["username"],
+                        balance_cents=entry["balance_cents"],
+                    )
+                    for idx, entry in enumerate(cached, start=1)
+                ]
+                return LeaderboardResponse(items=items, source="redis_zset")
 
     users = db.scalars(
         select(User).order_by(User.balance_cents.desc(), User.username.asc())
@@ -202,6 +207,11 @@ def get_leaderboard(
     if redis_available:
         for user in users:
             redis_service.update_leaderboard(user.id, user.username, user.balance_cents)
+        redis_service.set_json(
+            LEADERBOARD_HYDRATED_KEY,
+            {"hydrated": True},
+            ttl_seconds=LEADERBOARD_HYDRATION_TTL_SECONDS,
+        )
 
     top_users = users[:limit]
     items = [
