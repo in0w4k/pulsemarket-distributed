@@ -218,7 +218,7 @@ sequenceDiagram
     else New key
         API->>PG: SELECT User -> Market -> Position FOR UPDATE
         API->>API: Compute CPMM quote_buy / quote_sell (Decimal)
-        API->>PG: Update balance, reserves, Position; insert Trade, LedgerEntry, IdempotencyKey
+        API->>PG: Update balance, reserves, Position, insert Trade, LedgerEntry, IdempotencyKey
         PG-->>API: COMMIT
         API->>Redis: SET market:odds:{id} (TTL 30s) + ZADD leaderboard + PUBLISH market:{id}
         Redis-->>API: Pub/Sub message delivered (market:{id})
@@ -230,7 +230,7 @@ sequenceDiagram
     Note over Worker,PG: After admin calls POST /api/v1/admin/markets/{id}/resolve
     Worker->>PG: SELECT settlement_jobs WHERE pending OR expired lease FOR UPDATE SKIP LOCKED
     Worker->>PG: Claim batch (status=processing, locked_until=now+30s) & COMMIT
-    Worker->>PG: Lock Job -> Position -> User; credit payout_cents + insert LedgerEntry (ref_type=settlement)
+    Worker->>PG: Lock Job -> Position -> User, credit payout_cents + insert LedgerEntry (ref_type=settlement)
     Worker->>PG: Mark job completed & COMMIT
     Worker->>Redis: ZADD leaderboard with updated balance
 ```
@@ -392,4 +392,4 @@ Verbatim output:
 
 ## 10. AI-Use Statement
 
-In accordance with CSS4004 course policy, generative AI coding assistants were used during development as an engineering aid for boilerplate scaffolding, test case ideation, frontend HTML/CSS/JS assembly, and formatting documentation/diagrams (`README.md`). All database schemas, locking invariants, CPMM calculations, distributed worker lease logic, and test/benchmark executions were reviewed, verified locally against live Docker Compose and `pytest` runs, and understood by the respective module owners.
+In accordance with CSS4004 course policy, generative AI coding assistants (**ChatGPT / OpenAI**, **Claude / Anthropic**, and **Google Gemini / Antigravity**) were used during development for boilerplate scaffolding, test case ideation, frontend HTML/CSS/JS assembly, and documentation/diagram formatting (`README.md`). All database schemas, locking invariants, CPMM calculations, distributed worker lease logic, and test/benchmark executions were reviewed, verified locally against live Docker Compose and `pytest` runs, and understood by the respective module owners.
