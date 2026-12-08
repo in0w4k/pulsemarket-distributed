@@ -344,3 +344,98 @@ def test_market_status_update_invalidates_redis_cache(client, db_session, redis_
     odds_after = client.get(f"/api/v1/markets/{market_id}/odds")
     assert odds_after.status_code == 200
     assert odds_after.json()["cache_status"] == "miss"
+
+
+def test_cannot_cancel_market_with_active_positions(client, db_session):
+    _, trader_headers = create_user_with_token(
+        db_session, "active_trader@example.com", "active_trader", balance_cents=50_000
+    )
+    _, admin_headers = create_user_with_token(
+        db_session, "cancel_admin@example.com", "cancel_admin", role="admin"
+    )
+    future_dt = (utc_now() + timedelta(days=5)).isoformat()
+    created = client.post(
+        "/api/v1/markets",
+        headers=admin_headers,
+        json={
+            "title": "Cancel guard market test",
+            "category": "tech",
+            "closes_at": future_dt,
+            "status": "open",
+        },
+    )
+    assert created.status_code == 201
+    market_id = created.json()["id"]
+
+    trade = client.post(
+        f"/api/v1/markets/{market_id}/trades",
+        headers={**trader_headers, "Idempotency-Key": "cancel-guard-buy-1"},
+        json={"side": "BUY", "outcome": "YES", "amount_cents": 5_000},
+    )
+    assert trade.status_code == 201
+
+    cancel_resp = client.patch(
+        f"/api/v1/markets/{market_id}/status",
+        headers=admin_headers,
+        json={"status": "cancelled", "expected_version": 1},
+    )
+    assert cancel_resp.status_code == 409
+    assert "VOID" in cancel_resp.json()["detail"]
+
+    market_state = client.get(f"/api/v1/markets/{market_id}")
+    assert market_state.status_code == 200
+    assert market_state.json()["status"] == "open"
+    assert market_state.json()["version"] == 1
+
+    void_resp = client.post(
+        f"/api/v1/admin/markets/{market_id}/resolve",
+        headers={**admin_headers, "Idempotency-Key": "cancel-guard-void-1"},
+        json={"outcome": "VOID"},
+    )
+    assert void_resp.status_code == 200
+    assert void_resp.json()["resolution_outcome"] == "VOID"
+    assert void_resp.json()["enqueued_jobs"] == 1
+
+
+def test_create_market_optional_idempotency_key(client, db_session):
+    _, headers = create_user_with_token(
+        db_session, "idem_creator@example.com", "idem_creator"
+    )
+    future_dt = (utc_now() + timedelta(days=5)).isoformat()
+    payload = {
+        "title": "Idempotent market creation test",
+        "category": "crypto",
+        "closes_at": future_dt,
+        "initial_liquidity": "1000",
+        "status": "open",
+    }
+
+    first = client.post(
+        "/api/v1/markets",
+        headers={**headers, "Idempotency-Key": "mkt-create-1"},
+        json=payload,
+    )
+    assert first.status_code == 201
+
+    replay = client.post(
+        "/api/v1/markets",
+        headers={**headers, "Idempotency-Key": "mkt-create-1"},
+        json=payload,
+    )
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
+
+    mismatch = client.post(
+        "/api/v1/markets",
+        headers={**headers, "Idempotency-Key": "mkt-create-1"},
+        json={**payload, "title": "Different market title"},
+    )
+    assert mismatch.status_code == 409
+
+    no_key = client.post(
+        "/api/v1/markets",
+        headers=headers,
+        json={**payload, "title": "Market without idempotency key"},
+    )
+    assert no_key.status_code == 201
+    assert db_session.scalar(select(func.count()).select_from(Market)) == 2

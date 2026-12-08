@@ -942,6 +942,7 @@
       try {
         const created = await apiFetch("/api/v1/markets", {
           method: "POST",
+          headers: { "Idempotency-Key": genUuid() },
           body: JSON.stringify(payload),
         });
         toast(`Created market "${created.title}"`, "ok");

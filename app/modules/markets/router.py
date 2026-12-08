@@ -1,11 +1,18 @@
 from decimal import Decimal, ROUND_DOWN
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import ensure_utc, get_db, utc_now
-from app.core.models import Market, User
+from app.core.idempotency import (
+    hash_payload,
+    lookup_idempotency_record,
+    require_idempotency_key,
+    save_idempotency_record,
+)
+from app.core.models import Market, Position, User
 from app.core.redis_client import RedisService, get_redis_service
 from app.core.security import get_current_user, require_moderator_or_admin
 from app.modules.markets.schemas import (
@@ -56,9 +63,20 @@ def to_market_response(market: Market) -> MarketResponse:
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=MarketResponse)
 def create_market(
     payload: MarketCreateRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    key: str | None = None
+    endpoint = "POST:/api/v1/markets"
+    req_hash = ""
+    if idempotency_key is not None:
+        key = require_idempotency_key(idempotency_key)
+        req_hash = hash_payload(payload.model_dump(mode="json"))
+        cached = lookup_idempotency_record(db, current_user.id, endpoint, key, req_hash)
+        if cached is not None:
+            return MarketResponse.model_validate(cached[1])
+
     closes_at_utc = ensure_utc(payload.closes_at)
     if closes_at_utc <= utc_now():
         raise HTTPException(
@@ -83,7 +101,29 @@ def create_market(
         closes_at=closes_at_utc,
     )
     db.add(market)
-    db.commit()
+    db.flush()
+    resp = to_market_response(market)
+
+    if key is not None:
+        save_idempotency_record(
+            db=db,
+            user_id=current_user.id,
+            endpoint=endpoint,
+            idempotency_key=key,
+            request_hash=req_hash,
+            status_code=status.HTTP_201_CREATED,
+            response_payload=resp.model_dump(mode="json"),
+        )
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if key is not None:
+            cached = lookup_idempotency_record(db, current_user.id, endpoint, key, req_hash)
+            if cached is not None:
+                return MarketResponse.model_validate(cached[1])
+        raise
     db.refresh(market)
     return to_market_response(market)
 
@@ -164,6 +204,21 @@ def update_market_status(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot transition market from '{market.status}' to '{payload.status}'",
         )
+
+    if payload.status == "cancelled":
+        active_positions = (
+            db.scalar(
+                select(func.count())
+                .select_from(Position)
+                .where(Position.market_id == market_id, Position.shares > Decimal("0"))
+            )
+            or 0
+        )
+        if active_positions > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot cancel market with active positions; resolve with VOID instead",
+            )
 
     market.status = payload.status
     market.version += 1
