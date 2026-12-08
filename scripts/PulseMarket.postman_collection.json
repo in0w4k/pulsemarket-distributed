@@ -2,7 +2,7 @@
   "info": {
     "name": "PulseMarket Distributed API",
     "_postman_id": "8e8a4e3d-7a21-4d4a-9b34-1234567890ab",
-    "description": "End-to-end Postman v2.1 collection for PulseMarket (Auth, Markets, Realtime Odds/History/Leaderboard/SSE, Health/Metrics, and placeholder requests for pending teammate Wallet, Trading, and Settlement modules). Configure environment variables userPassword and adminPassword before running.",
+    "description": "End-to-end Postman v2.1 collection for PulseMarket covering Health & Metrics, Auth, Wallet, Markets, Realtime (Odds, History, Leaderboard, SSE), Trading & Idempotency, and Resolution, Settlement & Reconcile. Configure userPassword and adminPassword environment variables before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -156,11 +156,11 @@
       ]
     },
     {
-      "name": "3. Wallet [Pending Teammate Module]",
-      "description": "Depends on teammate wallet module (not yet merged to main).",
+      "name": "3. Wallet",
+      "description": "Wallet virtual deposit endpoints.",
       "item": [
         {
-          "name": "Virtual Deposit [Pending Wallet Module]",
+          "name": "Virtual Deposit",
           "request": {
             "method": "POST",
             "header": [
@@ -173,7 +173,7 @@
               "raw": "{\n  \"amount_cents\": 50000\n}"
             },
             "url": "{{baseUrl}}/api/v1/wallet/deposit",
-            "description": "Pending teammate wallet module integration."
+            "description": "Deposit virtual funds into the authenticated user's wallet."
           }
         }
       ]
@@ -313,8 +313,8 @@
       ]
     },
     {
-      "name": "6. Trading & Idempotency [Pending Teammate Module]",
-      "description": "Depends on teammate trading/AMM module (not yet merged to main).",
+      "name": "6. Trading & Idempotency",
+      "description": "Order execution and idempotency verification endpoints.",
       "item": [
         {
           "name": "Buy YES Shares (Initial Idempotent Request)",
@@ -343,7 +343,7 @@
               "raw": "{\n  \"side\": \"BUY\",\n  \"outcome\": \"YES\",\n  \"amount_cents\": 1000\n}"
             },
             "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/trades",
-            "description": "Pending teammate trading module integration."
+            "description": "Execute a BUY YES trade with an Idempotency-Key header."
           }
         },
         {
@@ -360,17 +360,17 @@
               "raw": "{\n  \"side\": \"BUY\",\n  \"outcome\": \"YES\",\n  \"amount_cents\": 1000\n}"
             },
             "url": "{{baseUrl}}/api/v1/markets/{{marketId}}/trades",
-            "description": "Pending teammate trading module integration."
+            "description": "Replay the same BUY YES request with the same Idempotency-Key."
           }
         }
       ]
     },
     {
-      "name": "7. Resolve, Settlement & Reconcile [Pending Teammate Module]",
-      "description": "Depends on teammate resolution/settlement/reconcile module (not yet merged to main).",
+      "name": "7. Resolution, Settlement & Reconcile",
+      "description": "Admin market resolution, settlement, and balance reconciliation endpoints.",
       "item": [
         {
-          "name": "Resolve Market [Pending Settlement Module]",
+          "name": "Resolve Market",
           "request": {
             "method": "POST",
             "header": [
@@ -383,11 +383,11 @@
               "raw": "{\n  \"outcome\": \"YES\"\n}"
             },
             "url": "{{baseUrl}}/api/v1/admin/markets/{{marketId}}/resolve",
-            "description": "Pending teammate settlement module integration."
+            "description": "Resolve a market as admin and trigger settlement jobs."
           }
         },
         {
-          "name": "Reconcile Balances [Pending Settlement Module]",
+          "name": "Reconcile Balances",
           "event": [
             {
               "listen": "test",
@@ -406,7 +406,7 @@
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
             "url": "{{baseUrl}}/api/v1/admin/markets/{{marketId}}/reconcile",
-            "description": "Pending teammate reconciliation module integration."
+            "description": "Verify wallet and ledger reconciliation discrepancy equals zero."
           }
         }
       ]
