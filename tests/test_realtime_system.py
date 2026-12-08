@@ -195,6 +195,49 @@ def test_leaderboard_hydration_zset_and_validation(client, db_session):
     assert client.get("/api/v1/leaderboard", params={"limit": 51}).status_code == 422
 
 
+def test_leaderboard_hydrates_all_users_even_after_partial_zset_update(
+    client, db_session, redis_service
+):
+    u1, _ = create_user_with_token(
+        db_session, "partial1@example.com", "alice_p", balance_cents=15_000
+    )
+    create_user_with_token(
+        db_session, "partial2@example.com", "bob_p", balance_cents=45_000
+    )
+    create_user_with_token(
+        db_session, "partial3@example.com", "carol_p", balance_cents=30_000
+    )
+
+    redis_service.update_leaderboard(u1.id, u1.username, u1.balance_cents)
+
+    first = client.get("/api/v1/leaderboard", params={"limit": 10})
+    assert first.status_code == 200
+    first_data = first.json()
+    assert first_data["source"] == "postgres_hydrated"
+    assert [item["username"] for item in first_data["items"]] == [
+        "bob_p",
+        "carol_p",
+        "alice_p",
+    ]
+    assert [item["balance_cents"] for item in first_data["items"]] == [
+        45_000,
+        30_000,
+        15_000,
+    ]
+    assert [item["rank"] for item in first_data["items"]] == [1, 2, 3]
+
+    second = client.get("/api/v1/leaderboard", params={"limit": 10})
+    assert second.status_code == 200
+    second_data = second.json()
+    assert second_data["source"] == "redis_zset"
+    assert [item["username"] for item in second_data["items"]] == [
+        "bob_p",
+        "carol_p",
+        "alice_p",
+    ]
+    assert [item["rank"] for item in second_data["items"]] == [1, 2, 3]
+
+
 def test_sse_stream_max_events_pubsub_and_validation(client, db_session, redis_service):
     user, _ = create_user_with_token(
         db_session, "sse@example.com", "sse_user", balance_cents=25_000
