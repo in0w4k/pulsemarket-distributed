@@ -34,16 +34,16 @@ Real-time forecasting and trading platforms must remain **strictly consistent** 
 |---|---|---|---|
 | **NFR-1** | **Consistency** | `0` ledger discrepancy (`wallet_discrepancy_cents == 0`) and `0` negative balances under concurrent trades | `test_concurrent_buys_prevent_negative_balance`, `stress_test.py` (`discrepancy = 0`) |
 | **NFR-2** | **Idempotency** | `0` duplicate trades/deposits/payouts on client retries with the same `Idempotency-Key` | `test_quote_buy_sell_slippage_and_idempotency`, `stress_test.py` (10 retries, 0 dupes) |
-| **NFR-3** | **Read Latency** | Cached read endpoints (`GET /odds`, `/leaderboard`) p95 < `50 ms` locally via Redis | `redis_client.py` + Nginx proxy |
+| **NFR-3** | **Read Latency** | Cached `/odds` reads p95 < `50 ms` via Redis (30s TTL) | `100/100` sequential Redis hits via Nginx: **`2.21 ms` p50**, **`2.73 ms` p95** (`120/120` @ 20T: `435.80 RPS`, `59.85 ms` p95) |
 | **NFR-4** | **Write Latency** | Concurrent transactional trade p95 < `300 ms` at `20` threads | `stress_test.py` (**`242.49 ms`** p95, `145.07 RPS`) |
-| **NFR-5** | **Availability & Failover** | `0%` HTTP errors during single API replica failure (`api-2` stopped) via Nginx `proxy_next_upstream` | `scripts/chaos_demo.ps1` (**`0%`** errors across Baseline/Chaos/Recovered) |
-| **NFR-6** | **Crash Recovery** | Stuck worker leases (`locked_until < now`) automatically reclaimed within `<= 30s` with `0` double payouts | `test_worker_crash_recovery_lease_reclaim` |
+| **NFR-5** | **Availability & Failover** | `0%` HTTP errors during API replica failure (`api-2` stopped) via Nginx `proxy_next_upstream` | `scripts/chaos_demo.ps1` (**`0%`** errors across Baseline/Chaos/Recovered) |
+| **NFR-6** | **Crash Recovery** | Stuck worker leases (`locked_until < now`) automatically reclaimed after `30s` TTL (+ `<= 1s` poll) with `0` double payouts | `test_worker_crash_recovery_lease_reclaim` |
 
 ### Capacity Estimation (Target Production Sizing)
 | Metric | Assumption / Formula | Estimate |
 |---|---|---|
 | **Users & Concurrency** | `10,000` registered users · `1,000` DAU (10%) · `100` peak concurrent users | `~100` active sessions |
-| **Read / Write Traffic** | `10:1` read-to-write ratio; ~`1.5` req/s per active user at peak | **~150 Read RPS** / **~15 Write RPS** (~165 total RPS) |
+| **Read / Write Traffic** | `10:1` read-to-write ratio; ~`1.5` req/s per active user at peak | **~136 Read RPS** / **~14 Write RPS** (~150 total RPS) |
 | **Storage - `users` (10k rows)** | ~350 B/row + B-tree indexes (`email`, `username`) | ~5 MB |
 | **Storage - `markets` (5k rows/yr)** | ~600 B/row + indexes (`status`, `category`) | ~4 MB/yr |
 | **Storage - `trades` (~500k rows/yr)** | ~240 B/row + composite index `(market_id, created_at)` | ~140 MB/yr |
@@ -221,7 +221,9 @@ sequenceDiagram
         API->>PG: Update balance, reserves, Position; insert Trade, LedgerEntry, IdempotencyKey
         PG-->>API: COMMIT
         API->>Redis: SET market:odds:{id} (TTL 30s) + ZADD leaderboard + PUBLISH market:{id}
-        Redis-->>User: SSE "event: odds" pushed to connected subscribers
+        Redis-->>API: Pub/Sub message delivered (market:{id})
+        API-->>Nginx: SSE "event: odds" streamed
+        Nginx-->>User: Push live event (proxy_buffering off)
         API-->>User: 201 Created (TradeResponse + X-Instance-Id)
     end
 
@@ -241,10 +243,10 @@ sequenceDiagram
 | Subsystem | Path | CAP Choice | PACELC Choice | Engineering Rationale |
 |---|---|---|---|---|
 | **Auth, Markets, Wallet, Trading, Settlement** | PostgreSQL 16 (Write Path) | **CP** (Consistency over Availability) | **PC / EC** (Consistency over Latency) | Financial balances, CPMM reserves, status state machine, and settlement payouts cannot tolerate split-brain or lost updates; on DB failure writes reject cleanly rather than corrupting state. |
-| **Odds Cache, Leaderboard, SSE Pub/Sub** | Redis 7 (Read & Stream Path) | **AP** (Availability over Consistency) | **PA / EL** (Latency over Consistency) | `/odds` (30s TTL) and `ZSET` leaderboard serve sub-millisecond reads; if Redis degrades or disconnects, `RedisService` transparently switches to `InMemoryRedis` / PostgreSQL fallback (`cache_status: "fallback"`, `/health` reports `"redis": "degraded"`). |
+| **Odds Cache, Leaderboard, SSE Pub/Sub** | Redis 7 (Read & Stream Path) | **AP-oriented** (Availability over Consistency) | **PA / EL** (Latency over Consistency) | `/odds` (30s TTL, measured `2.73 ms` p95 sequential) and `ZSET` leaderboard serve cached reads via Nginx; single-node Redis falls back transparently to `InMemoryRedis` / PostgreSQL (`cache_status: "fallback"`, `/health` reports `"redis": "degraded"`). |
 
 ### Concurrency, Locking & Idempotency Controls
-- **Consistent Lock Ordering (`User → Market → Position`):** In `app/modules/trading/service.py`, every trade locks rows in canonical order to prevent deadlocks across concurrent threads/replicas. `settlement/service.py` locks `SettlementJob → Position → User` strictly on `resolved` markets (never overlapping with open trading), and `wallet/deposit` locks a single `User` row.
+- **Deadlock-Preventing Lock Ordering (`User → Market → Position`):** In `app/modules/trading/service.py`, every trade locks rows in canonical order to prevent deadlocks across concurrent threads/replicas. `settlement/service.py` locks `SettlementJob → Position → User` strictly on `resolved` markets (and never acquires the `Market` row lock), while `wallet/deposit` locks only a single `User` row.
 - **Optimistic Locking (`expected_version`):** `PATCH /api/v1/markets/{id}/status` combines row locking (`FOR UPDATE`) with `market.version != payload.expected_version -> 409 Conflict` to eliminate lost updates between moderators.
 - **Active-Position Cancel Guard:** `PATCH /api/v1/markets/{id}/status` with `status="cancelled"` checks `Position.shares > 0` and rejects with `409 Conflict` (`"Cannot cancel market with active positions; resolve with VOID instead"`), ensuring user funds can never be stranded without settlement.
 - **Transactional Idempotency:** `Idempotency-Key` records are persisted inside the **same ACID transaction** as the mutation (`trades`, `deposit`, `resolve`, and optionally `POST /markets`), returning the original response on exact retry and `409 Conflict` if the same key is reused with a different SHA-256 request payload hash.
@@ -341,7 +343,12 @@ Latency p50: 133.18 ms | p95: 242.49 ms
 Instance distribution: {'api-1': 65, 'api-2': 65}
 Reconcile discrepancy: 0
 ```
-- **Concurrency & Idempotency Verified:** `120` concurrent `BUY YES/NO` trades across `20` threads + `10` intentional duplicate `Idempotency-Key` retries completed with **`0` errors**, **`0` ledger discrepancy**, and exact **`50/50` round-robin load balancing** (`65` requests on `api-1`, `65` on `api-2`).
+- **Concurrency & Idempotency Verified:** `120` concurrent `BUY YES/NO` trades across `20` threads + `10` intentional duplicate `Idempotency-Key` retries completed with **`0` errors**, **`0` ledger discrepancy**, **`unsettled_jobs == 0`** (`exit code 0`), and exact **`50/50` round-robin load balancing** (`65` requests on `api-1`, `65` on `api-2`).
+
+### Live Redis `/odds` Cache-Hit Benchmark (Nginx `:8080` -> `api-1`/`api-2` + Redis 7)
+Measured against the live Docker Compose stack on `GET /api/v1/markets/{market_id}/odds` after cache warmup:
+- **Sequential (100 requests, keep-alive):** `100/100` Redis `cache_status="hit"`, `0` errors, **`p50 = 2.21 ms`**, **`p95 = 2.73 ms`**, balanced `50` on `api-1` / `50` on `api-2`.
+- **Concurrent burst (120 requests, 20 threads):** `120/120` Redis `cache_status="hit"`, `0` errors, **`435.80 RPS`**, **`p50 = 43.40 ms`**, **`p95 = 59.85 ms`**, balanced `60` on `api-1` / `60` on `api-2`.
 
 ### Live Chaos & Failover Demo (`scripts/chaos_demo.ps1`)
 Command executed against the live Docker Compose stack:
@@ -369,7 +376,7 @@ Verbatim output:
 |---|---|---|
 | **Daniil Muntyan** | `@Shalllapai` | Auth & RBAC (`app/core/security.py`, `app/modules/auth/*`), Markets CRUD & Optimistic Locking (`app/modules/markets/*`), Idempotent Seed (`app/seed.py`), Web UI (`frontend/index.html`), Architecture Docs & Presentation (`README.md`) |
 | **Ilya Lishkevich** | `@in0w4k` | Core Project Setup & 3NF Schema (`app/core/models.py`, `alembic/*`), Transactional Idempotency (`app/core/idempotency.py`), CPMM AMM Math (`app/modules/trading/amm.py`), Atomic Trading Engine (`app/modules/trading/*`) |
-| **Ravil Gubaidullin** | `@Willy916` | Wallet & Double-Entry Ledger (`app/modules/wallet/*`), Market Resolution, Reconciliation & Lease-Based Settlement Workers (`app/modules/settlement/*`, `app/worker.py`) |
+| **Ravil Gubaidullin** | `@rava1506` | Wallet & Double-Entry Ledger (`app/modules/wallet/*`), Market Resolution, Reconciliation & Lease-Based Settlement Workers (`app/modules/settlement/*`, `app/worker.py`) |
 | **Fatima Maisar** | `@fatimamaisarUwU` | Redis Client & In-Memory Fallback (`app/core/redis_client.py`), Prometheus Metrics (`app/core/metrics.py`), Realtime Odds/History/Leaderboard/SSE (`app/modules/realtime/*`), Nginx Load Balancer (`nginx/nginx.conf`), CI (`.github/workflows/ci.yml`), Stress/Chaos Scripts & Postman (`scripts/*`) |
 
 ---
