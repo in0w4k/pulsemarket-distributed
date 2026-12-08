@@ -366,3 +366,58 @@ def test_reconcile_reports_balanced_ledger_and_vault(client, db_session, redis_s
 
     total_ledger_rows = db_session.scalar(select(func.count()).select_from(LedgerEntry))
     assert total_ledger_rows == 2
+
+
+def test_settlement_job_retries_up_to_three_attempts(
+    client, db_session, redis_service, monkeypatch
+):
+    admin, admin_headers = create_user_with_token(
+        db_session, "retry_admin@pulsemarket.dev", "retry_admin", role="admin"
+    )
+    trader, _ = create_user_with_token(
+        db_session, "retry_trader@pulsemarket.dev", "retry_trader", balance_cents=5_000
+    )
+
+    market = _create_market(db_session, admin.id, "Retry limit market")
+    pos = Position(
+        user_id=trader.id,
+        market_id=market.id,
+        outcome="YES",
+        shares=Decimal("5.000000"),
+        cost_basis_cents=250,
+    )
+    db_session.add(pos)
+    db_session.commit()
+
+    resolve_resp = client.post(
+        f"/api/v1/admin/markets/{market.id}/resolve",
+        headers={**admin_headers, "Idempotency-Key": "res-retry-1"},
+        json={"outcome": "YES"},
+    )
+    assert resolve_resp.status_code == 200
+
+    def fail_payout(_position, _outcome):
+        raise RuntimeError("Transient settlement error")
+
+    monkeypatch.setattr("app.modules.settlement.service.calculate_payout_cents", fail_payout)
+
+    for attempt, expected_status in ((1, "pending"), (2, "pending"), (3, "failed")):
+        assert process_settlement_batch(db_session, redis_service, worker_id="worker-1") == 0
+        db_session.expire_all()
+        job = db_session.scalar(
+            select(SettlementJob).where(SettlementJob.market_id == market.id)
+        )
+        assert job is not None
+        assert job.attempts == attempt
+        assert job.status == expected_status
+        assert job.locked_until is None
+        assert "Transient settlement error" in (job.last_error or "")
+
+    assert process_settlement_batch(db_session, redis_service, worker_id="worker-1") == 0
+    db_session.expire_all()
+    final_job = db_session.scalar(
+        select(SettlementJob).where(SettlementJob.market_id == market.id)
+    )
+    assert final_job is not None
+    assert final_job.attempts == 3
+    assert final_job.status == "failed"
